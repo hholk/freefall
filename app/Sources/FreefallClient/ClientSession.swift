@@ -231,6 +231,8 @@ public final class ClientSession {
         speaker = settings.flatMap { Speech.make($0, openAIKey: key) }
         if let cloud = speaker as? OpenAISpeech {
             cloud.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
+        } else if let phonon = speaker as? PhononSpeech {
+            phonon.onError = { [weak self] m in DispatchQueue.main.async { self?.events.log(m) } }
         }
     }
 
@@ -374,7 +376,10 @@ public final class ClientSession {
         } else if config.blankFrames {
             startBlankFrames()
         }
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in self?.publishState() }
+        stateTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
+            self?.publishState()
+            self?.followPointerDisplayIfNeeded()
+        }
         return true
     }
 
@@ -475,6 +480,28 @@ public final class ClientSession {
         // Screen mode: the display the user is working on (the pointer's).
         if o.mode == .screen, let d = Displays.containing(Displays.pointer) { o.displayID = d.id }
         return o
+    }
+
+    /// Screen mode follows the pointer across displays: when it moves to
+    /// another display, capture restarts there so the model sees the screen the
+    /// user is working on (one display at a time; another display needs a switch).
+    func followPointerDisplayIfNeeded() {
+        guard config.captureMode == .screen, !stopped, connection.isOpen,
+              let active = capturer, !active.stopped
+        else { return }
+        // Unplugging the captured display can leave the pointer at coordinates
+        // outside every active display: fall back to the main display, or the
+        // first one there is, so capture never stays on a gone screen.
+        let displays = Displays.all()
+        guard let here = Displays.containing(Displays.pointer)
+                ?? displays.first(where: { $0.id == CGMainDisplayID() })
+                ?? displays.first,
+              here.id != active.options.displayID
+        else { return }
+        events.log("capture: following pointer to display \(here.id)")
+        active.stop()
+        capturer = nil
+        startCapture()
     }
 
     // MARK: - Outgoing
@@ -1215,6 +1242,9 @@ public final class ClientSession {
         busy = !queue.isEmpty
         lastRanCmd = cmd.cmd_id
         send(EventType.commandResults, CommandResults(results: [commandResult(cmd, out)]))
+        // `open "App"` changed the front app: report state now instead of
+        // waiting for the 0.5 s timer, so the brain's done check sees it.
+        if out.ok, cmd.line.hasPrefix("open ") { publishState(force: true) }
         // The local note may name another app: log and show it, never send it.
         // While the model may see Freefall the pill can land in a frame, so
         // it then shows the error without the name.

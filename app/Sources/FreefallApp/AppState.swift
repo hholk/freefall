@@ -238,6 +238,8 @@ final class AppState: ObservableObject {
 
     // Spoken replies (Settings > Voice). Applied to the next session.
     @Published var voiceOn: Bool { didSet { defaults.set(voiceOn, forKey: "voiceOn"); speechChanged() } }
+    /// Spoken replies toggled on for now by the speak shortcut (never saved).
+    @Published var temporaryVoice = false
     @Published var voiceEngine: SpeechSettings.Engine { didSet { defaults.set(voiceEngine.rawValue, forKey: "voiceEngine"); speechChanged() } }
     @Published var voiceName: String { didSet { defaults.set(voiceName, forKey: "voiceName"); speechChanged() } }
     @Published var voiceRate: Double { didSet { defaults.set(voiceRate, forKey: "voiceRate"); speechChanged() } }
@@ -247,7 +249,15 @@ final class AppState: ObservableObject {
     var liveVoice: Bool { voiceOn && !quietSessions }
 
     var speechSettings: SpeechSettings {
-        SpeechSettings(enabled: voiceOn, engine: voiceEngine, voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate)
+        SpeechSettings(enabled: voiceOn || temporaryVoice, engine: voiceEngine,
+                       voice: voiceName.isEmpty ? nil : voiceName, rate: voiceRate, language: voiceLanguage)
+    }
+
+    /// The speak shortcut: turn spoken replies on or off until the next change
+    /// (never saved; off on every launch).
+    func toggleTemporarySpeech() {
+        temporaryVoice.toggle()
+        speechChanged()
     }
 
     /// The running session keeps its engine; swap it for the new settings.
@@ -277,7 +287,8 @@ final class AppState: ObservableObject {
     @Published var companion: CompanionSettings {
         didSet {
             companion.save(to: defaults)
-            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open {
+            if companion.talk != oldValue.talk || companion.stop != oldValue.stop || companion.open != oldValue.open
+                || companion.speak != oldValue.speak {
                 shortcutsChanged?()
             }
             if companion.memoryEnabled != oldValue.memoryEnabled { sendMemory() }

@@ -28,6 +28,9 @@ class ExecResult:
     injected: bool = False
     error: str | None = None
     opened_app: str | None = None
+    # What the remote client saw when it ran the line (e.g. the text field a
+    # background click focused); empty for local input and dry-run.
+    observed: dict | None = None
 
 
 class Executor:

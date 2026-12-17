@@ -26,6 +26,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     var hotkey: Hotkey?
     var stopHotkey: Hotkey?
     var openHotkey: Hotkey?
+    var speakHotkey: Hotkey?
     /// The command box as a floating window, when the menu-bar icon cannot hold the popover.
     var commandPanel: NSPanel?
     private var indicatorObserver: AnyCancellable?
@@ -274,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         hotkey = nil
         stopHotkey = nil
         openHotkey = nil
+        speakHotkey = nil
         var taken: [String] = []
         let talk = state.companion.talk
         refreshIndicator()  // the tooltip names the chosen talk shortcut
@@ -300,6 +302,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                 openProblem = CommandBox.openShortcutProblem(open: open, talk: c.talk, stop: c.stop,
                                                              systemHeld: false, registered: false)
             }
+        }
+        if let speak = c.speak {
+            let sp = Hotkey(id: 4, keyCode: UInt32(speak.keyCode), modifiers: speak.carbonModifiers,
+                            down: { [weak self] in self?.state.toggleTemporarySpeech() }, up: {})
+            if sp.registered { speakHotkey = sp } else { taken.append(speak.display) }
         }
         state.openShortcutNote = openProblem
         let held = systemHolds(talk)

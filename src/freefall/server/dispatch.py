@@ -99,6 +99,18 @@ def stale(cmd, frame, latest, now):
     x, y = point["x"], point["y"]
     u, v = cmd.args.get("x2", x), cmd.args.get("y2", y)
     box = (min(x, u) - 8, min(y, v) - 8, max(x, u) + 9, max(y, v) + 9)
+    # Fast path: the client already says which region changed between frames.
+    # When the latest change does not touch the target box, the target is
+    # still there; decoding two JPEGs to learn that costs ~6 ms of event-loop
+    # time per command and JPEG re-encode noise made the exact comparison
+    # flag far-away changes as stale anyway.
+    rect = latest.meta.get("changed_rect")
+    if isinstance(rect, list) and not rect:
+        return False  # heartbeat: same picture, nothing to re-check
+    if isinstance(rect, list) and len(rect) == 4 and all(isinstance(v, (int, float)) for v in rect):
+        rx, ry, rw, rh = rect
+        if rw and rh and (box[2] < rx or box[0] > rx + rw or box[3] < ry or box[1] > ry + rh):
+            return False
 
     def pixels(f):
         with Image.open(BytesIO(f.jpeg)) as im:
@@ -220,6 +232,7 @@ VENDOR_NAMES = {
     "anthropic": "Anthropic",
     "gemini": "Gemini",
     "deepseek": "DeepSeek",
+    "venice": "Venice",
     "vercel": "Vercel AI Gateway",
     "typesafe": "Typesafe",
 }
@@ -336,6 +349,8 @@ class WireSink(Executor):
         )
         result = ExecResult(cmd, posted_t=s.clock.now(), posted_client_t=client_t)
         observed = reply.get("observed")
+        if isinstance(observed, dict):
+            result.observed = observed
         if cmd.verb == "open" and s.mode == "drive" and isinstance(observed, dict):
             display = observed.get("opened_app")
             if isinstance(display, str) and display.isprintable() and len(display) <= 256:

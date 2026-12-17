@@ -69,6 +69,14 @@ class OpenAICompatibleProvider:
         self.timing = StreamTiming()
         self.coordinate_space = model_space(model)
 
+    async def warm(self) -> None:
+        """Open the pooled HTTPS connection (and prove the key/route) with the
+        free model list, in the background at session start. Nothing about the
+        screen is sent; a failure is left for the first real request."""
+        from ._http import client
+
+        await client(self.base_url).get(f"{self.base_url}/models", headers=self.headers(), timeout=5.0)
+
     def headers(self) -> dict[str, str]:
         h = {"content-type": "application/json"}
         if self._key:

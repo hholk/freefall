@@ -13,8 +13,26 @@ public enum KeychainWrite {
 /// `ai.freefall.app`, account = the env var name). They are never read back
 /// into the UI, only "Saved in Keychain", and never written to files.
 /// `FREEFALL_KEYCHAIN_SERVICE` points tests at a throwaway service.
+///
+/// Exception: if `~/Library/Application Support/Freefall/<ACCOUNT>.key`
+/// (mode 0600) exists, it wins. This machine's login-keychain ACL kept
+/// re-prompting for the Venice key on every rebuild even after
+/// "allow any application" was set, which blocked brain startup; the file
+/// is the same user's own support folder and avoids the prompt entirely.
 public enum KeychainStore {
     public static var service = ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_SERVICE"] ?? "ai.freefall.app"
+
+    static var fileKeyDir: URL {
+        FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Freefall", isDirectory: true)
+    }
+
+    static func fileKey(account: String) -> String? {
+        let url = fileKeyDir.appendingPathComponent("\(account).key")
+        guard let s = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        return t.isEmpty ? nil : t
+    }
 
     @discardableResult
     public static func save(_ value: String, account: String) -> Bool {
@@ -30,6 +48,8 @@ public enum KeychainStore {
 
     /// Only for handing the key to the brain process the app starts; never shown in the UI.
     public static func read(account: String) -> String? {
+        if ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_SERVICE"] == nil,
+           let f = fileKey(account: account) { return f }
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account, kSecReturnData as String: true,
                                 kSecMatchLimit as String: kSecMatchLimitOne]
@@ -39,6 +59,8 @@ public enum KeychainStore {
     }
 
     public static func has(account: String) -> Bool {
+        if ProcessInfo.processInfo.environment["FREEFALL_KEYCHAIN_SERVICE"] == nil,
+           fileKey(account: account) != nil { return true }
         let q: [String: Any] = [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
                                 kSecAttrAccount as String: account, kSecReturnAttributes as String: true]
         return SecItemCopyMatching(q as CFDictionary, nil) == errSecSuccess

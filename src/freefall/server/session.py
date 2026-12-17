@@ -49,7 +49,7 @@ MODES = {"dry-run", "background", "drive", "guide"}
 GUIDE_HISTORY = 6  # earlier question/answer pairs a Guide follow-up sees
 # Planners with a local process to start before the first request (Codex's
 # app-server). HTTP providers already reuse one pooled connection.
-WARM_VENDORS = {"chatgpt", "codex"}
+WARM_VENDORS = {"chatgpt", "codex", "venice"}
 TASK_HISTORY = 6  # earlier requests and how they ended, for follow-ups ("that game", "under that")
 HISTORY_TTL_S = 30 * 60  # an earlier task is context for half an hour
 MAX_MEMORY_CHARS = 2000
@@ -868,12 +868,23 @@ class Session:
                 decision = get_decider(decider or cfg.decider, cfg)
             except Exception:
                 decision = None  # no key yet: the gate's offline checker answers
+        # The safety gate can use a text-only decision model (Jev); questions
+        # about what is on screen (step_done, needs_replan, target) need a
+        # vision-capable model, so they run on a structured planner-model
+        # decider instead of asking the blind one and burning turns.
+        brain_decision = decision
+        if decision is not None and getattr(decision, "text_only", False):
+            try:
+                spec = provider if isinstance(provider, str) and provider else cfg.provider
+                brain_decision = get_decider(f"structured:{spec}", cfg)
+            except Exception:
+                brain_decision = decision
         sink = WireSink(self, scripted=planning and scripted(provider or cfg.provider))
         sink.held.keys = list(self.state.get("held", []))
         guide = self.mode == "guide"
         b = SessionBrain(
             provider=model or get_provider(provider or cfg.provider, cfg),
-            decider=decision,
+            decider=brain_decision,
             ring=self.ring,
             executor=sink,
             clock=self.clock,
@@ -894,6 +905,11 @@ class Session:
                 app_response_timeout_s=cfg.app_response_timeout_s,
                 coordinate_space=cfg.coordinate_space,
                 language=cfg.stt_language,
+                # No mid-stream needs_replan for app sessions: each check is a
+                # ~2s vision call that mostly says "fine", and its interrupts
+                # aborted good turns. Action acks, settle and step_done at
+                # task boundaries cover completion; safety stays independent.
+                replan_check=False,
                 guide=guide,
                 platform=self.platform,
                 app_client=not self.local,

@@ -73,6 +73,7 @@ def _key_vendor(spec: str) -> str | None:
         "vllm",
         "openai-compatible",
         "whisper-local",
+        "fluidaudio",
         "chatgpt",
         "codex",
         "parakeet",
@@ -97,6 +98,7 @@ def _key_vendor(spec: str) -> str | None:
         "realtime": "openai",
         "qwen": "dashscope",
         "qwen-omni": "dashscope",
+        "venice-jev": "venice",
     }.get(vendor, vendor)
 
 
@@ -274,6 +276,7 @@ KEY_ENV_FOR = {
     "openrouter": "OPENROUTER_API_KEY",
     "deepseek": "DEEPSEEK_API_KEY",
     "vercel": "AI_GATEWAY_API_KEY",
+    "venice": "VENICE_API_KEY",
 }
 
 # Freefall.app: provider names in Settings -> brain vendor. Keys live in the
@@ -286,6 +289,7 @@ APP_PROVIDERS = {
     "anthropic": "anthropic",
     "gemini": "gemini",
     "deepseek": "deepseek",
+    "venice": "venice",
     "vercel": "vercel",
     "vercel ai gateway": "vercel",
     "local": "ollama",
@@ -529,6 +533,16 @@ def voice_check(cfg: Config, probe=None) -> tuple[str, str | None]:
         issue = local_speech.problem(cfg.stt)
         status = "ready" if issue is None else "not ready"
         return f"{cfg.stt}, audio stays on this device: {status}{lang}", issue
+    if vendor == "fluidaudio":
+        from .audio.stt import FluidAudioTranscription
+
+        sock = os.path.expanduser(os.environ.get("FREEFALL_FLUIDAUDIO_SOCKET") or FluidAudioTranscription.DEFAULT_SOCKET)
+        if os.path.exists(sock):
+            return f"{cfg.stt}, audio stays on this Mac (shared FluidAudio ASR at {sock}){lang}", None
+        return (
+            f"{cfg.stt}, audio stays on this Mac: shared FluidAudio ASR not running ({sock}){lang}",
+            "Start the shared FluidAudio ASR service (launchd com.hholk.fluidaudio-asr on ~/.local/state/fluidaudio/asr.sock).",
+        )
     if vendor != LOCAL_VENDOR:
         where = "sent to " + (cfg.base_url(vendor) or vendor)
         key = _key_vendor(cfg.stt)
@@ -636,6 +650,7 @@ def cmd_doctor(args) -> int:
         "openai-compatible",
         "typesafe",
         "deepgram",
+        "venice",
     ):
         src = cfg.api_key_source(vendor)
         status = f"found in ${src}" if src else "missing (" + " | ".join(cfg.key_envs.get(vendor, [])) + ")"

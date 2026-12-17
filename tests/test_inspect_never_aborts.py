@@ -41,6 +41,16 @@ def test_a_changed_screen_does_not_make_inspect_stale():
     assert not stale(parse_line("inspect 250 120 88 60"), old, new, now)
 
 
+def test_changed_rect_away_from_the_target_is_not_stale():
+    old = Frame(jpeg("white"), 400, 300, 0.0, seq=5)
+    far = Frame(jpeg("black"), 400, 300, 4.0, seq=6, meta={"changed_rect": [0, 0, 40, 40]})
+    here = Frame(jpeg("black"), 400, 300, 4.0, seq=7, meta={"changed_rect": [230, 100, 60, 60]})
+    beat = Frame(jpeg("black"), 400, 300, 4.0, seq=8, meta={"changed_rect": []})
+    assert not stale(parse_line("click 250 120"), old, far, 4.0)
+    assert stale(parse_line("click 250 120"), old, here, 4.0)
+    assert not stale(parse_line("click 250 120"), old, beat, 4.0)
+
+
 def test_a_failed_inspect_is_feedback_and_the_turn_goes_on(monkeypatch):
     planner = FakeProvider(script=['inspect 2 3 40 30\ndone "it shows 5,332,114"\n', 'done "second turn"'])
     monkeypatch.setattr("freefall.server.session.get_provider", lambda *_: planner)

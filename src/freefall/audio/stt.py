@@ -19,11 +19,15 @@ means the service detects it.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import io
 import ipaddress
+import json
 import math
+import os
 import re
+import socket
 import time
 import wave
 from typing import Protocol
@@ -380,6 +384,65 @@ class DeepSeekTranscription:
         return (resp.json().get("text") or "").strip()
 
 
+class FluidAudioTranscription:
+    """The shared FluidAudio ASR on this Mac (service `fluidaudio-asr`).
+
+    Sends one JSON line with the absolute path of a temporary WAV over the
+    service's Unix socket; the service answers one JSON line with `text`.
+    Audio never leaves the machine. `model` is informational (e.g. ultra)."""
+
+    DEFAULT_SOCKET = "~/.local/state/fluidaudio/asr.sock"
+
+    def __init__(self, model: str = "ultra", socket_path: str | None = None):
+        self.model = model or "ultra"
+        self.name = f"fluidaudio:{self.model}"
+        raw = socket_path or os.environ.get("FREEFALL_FLUIDAUDIO_SOCKET") or self.DEFAULT_SOCKET
+        self.socket_path = os.path.expanduser(raw)
+        self.last_ms = 0.0
+
+    @property
+    def key_missing(self) -> bool:
+        return False
+
+    def _request(self, pcm: bytes, rate: int) -> str:
+        import tempfile
+
+        fd, wav = tempfile.mkstemp(prefix="freefall-asr-", suffix=".wav")
+        try:
+            with os.fdopen(fd, "wb") as f:
+                f.write(pcm_to_wav(pcm, rate))
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:
+                conn.settimeout(600.0)
+                conn.connect(self.socket_path)
+                conn.sendall((json.dumps({"audio": wav}) + "\n").encode())
+                with conn.makefile("rb") as stream:
+                    line = stream.readline()
+            if not line:
+                raise RuntimeError("ASR service closed the connection")
+            result = json.loads(line)
+            if "error" in result:
+                raise RuntimeError(str(result["error"]))
+            return (result.get("text") or "").strip()
+        finally:
+            try:
+                os.unlink(wav)
+            except OSError:
+                pass
+
+    async def transcribe(self, pcm: bytes, rate: int) -> str:
+        t0 = time.perf_counter()
+        try:
+            text = await asyncio.to_thread(self._request, pcm, rate)
+        except (OSError, ValueError) as exc:
+            raise LocalSpeechError(
+                "FluidAudio ASR not available.",
+                f"The shared FluidAudio ASR did not answer on {self.socket_path}: {exc}. "
+                "Start the fluidaudio-asr service (launchd com.hholk.fluidaudio-asr).",
+            ) from exc
+        self.last_ms = (time.perf_counter() - t0) * 1000
+        return text
+
+
 class FakeSTT:
     def __init__(self, text: str = ""):
         self.text = text
@@ -396,10 +459,12 @@ class FakeSTT:
 
 
 def voice_stays_local(config: Config) -> bool:
-    """True when speech-to-text is the loopback Whisper server or a speech
-    model the brain runs itself ("Voice stays on this Mac"). Live mode, which
-    streams the mic to its model, is refused then."""
-    return split_spec(config.stt)[0] == LOCAL_VENDOR or is_local(config.stt)
+    """True when speech-to-text is the loopback Whisper server, the shared
+    FluidAudio ASR on this Mac, or a speech model the brain runs itself
+    ("Voice stays on this Mac"). Live mode, which streams the mic to its
+    model, is refused then."""
+    vendor = split_spec(config.stt)[0]
+    return vendor in {LOCAL_VENDOR, "fluidaudio"} or is_local(config.stt)
 
 
 def make_stt(spec: str, config: Config) -> STT:
@@ -413,6 +478,8 @@ def make_stt(spec: str, config: Config) -> STT:
         return OpenAITranscription(model, config.api_key(vendor), config.base_url(vendor), vendor, language)
     if vendor == "deepseek":
         return DeepSeekTranscription(config.api_key("deepseek"), config.base_url("deepseek"))
+    if vendor == "fluidaudio":
+        return FluidAudioTranscription(model or "ultra")
     if is_local(spec):
         return LocalTranscription(spec, normalize_language(language))
     if vendor == "gemini":

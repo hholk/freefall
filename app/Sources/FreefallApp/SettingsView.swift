@@ -323,6 +323,13 @@ struct SettingsView: View {
                     }
                 }
                 if let note = state.openShortcutNote { Text(note).font(T.callout).foregroundStyle(P.cutaway) }
+                LabeledContent("Speak replies for now") {
+                    ShortcutRecorder(current: state.companion.speak,
+                                     others: [state.companion.talk, state.companion.stop, state.companion.open],
+                                     clearable: true) { s in
+                        state.companion.speak = s
+                    }
+                }
                 LabeledContent("Stop everything") { Keycap(text: "Esc Esc") }
                 LabeledContent("Also stop with") {
                     ShortcutRecorder(current: state.companion.stop, others: [state.companion.talk, state.companion.open],
@@ -386,19 +393,26 @@ struct SettingsView: View {
                 }
                 Picker("Voice engine", selection: $state.voiceEngine) {
                     Text("On this Mac").tag(SpeechSettings.Engine.system)
+                    Text("Phonon (local)").tag(SpeechSettings.Engine.phonon)
                     Text("OpenAI (cloud)").tag(SpeechSettings.Engine.openai)
                 }
-                .disabled(!state.voiceOn)
+                .disabled(!state.voiceOn && !state.temporaryVoice)
                 .onChange(of: state.voiceEngine) { _, _ in state.voiceName = "" }
-                Picker("Voice", selection: $state.voiceName) {
-                    Text("Default").tag("")
-                    if state.voiceEngine == .system {
-                        ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
-                    } else {
-                        ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                if state.voiceEngine == .phonon {
+                    LabeledContent("Phonon voice") {
+                        Text(state.voiceLanguage == "de" ? "Nele (de)" : "Zoey (en)").font(T.mono).foregroundStyle(P.ink2)
                     }
+                } else {
+                    Picker("Voice", selection: $state.voiceName) {
+                        Text("Default").tag("")
+                        if state.voiceEngine == .system {
+                            ForEach(SystemSpeech.voices, id: \.id) { v in Text(v.name).tag(v.id) }
+                        } else {
+                            ForEach(SpeechSettings.cloudVoices, id: \.self) { Text($0.capitalized).tag($0) }
+                        }
+                    }
+                    .disabled(!state.voiceOn && !state.temporaryVoice)
                 }
-                .disabled(!state.voiceOn)
                 HStack {
                     Text("Rate").accessibilityHidden(true)
                     Spacer()
@@ -413,11 +427,13 @@ struct SettingsView: View {
                         .accessibilityHint("Speaks one sample line in the chosen voice. No microphone needed.")
                 }
                 .disabled(!state.voiceOn)
-                Text(state.voiceEngine == .system
-                     ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
-                     : (KeychainStore.has(account: "OPENAI_API_KEY")
-                        ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
-                        : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac."))
+                Text(state.voiceEngine == .phonon
+                     ? (state.temporaryVoice ? "Spoken on this Mac by Phonon, toggled on for now by the speak shortcut (press it again to silence)." : "Spoken on this Mac by Phonon, only when the speak shortcut (Keys) switches it on temporarily.")
+                     : (state.voiceEngine == .system
+                        ? "Spoken on this Mac: no key, nothing leaves your computer. The talk keys or Esc stop it at once."
+                        : (KeychainStore.has(account: "OPENAI_API_KEY")
+                           ? "Each reply's text goes to OpenAI with your OpenAI key and plays as it streams. The talk keys or Esc stop it at once."
+                           : "Needs an OpenAI key (Settings > Models). Until then replies are spoken on this Mac.")))
                     .font(T.callout).foregroundStyle(P.ink2)
             }
         }

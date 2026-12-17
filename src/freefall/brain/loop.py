@@ -13,7 +13,7 @@ import asyncio
 import re
 import sys
 import time
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field, replace
 from typing import Callable, TextIO, Protocol
 
@@ -493,6 +493,7 @@ class Brain:
         self._stroke_points = 0
         self._stroke_capped = False
         self._opened: str | None = None  # name of the last `open "..."` that ran
+        self._opened_kind: str | None = None  # "app" | "url" | "folder"
         self.said: list[str] = []  # say lines, in order (guide answers, follow-up context)
         # Verbs this turn ran (refused and denied lines included): a turn of
         # only say (and note/task) lines is a question to the user.
@@ -1352,7 +1353,20 @@ class Brain:
                 f"{cmd.as_written} refused: move the pointer to the start point first (move X Y), then hold mouse."
             )
         else:
-            verdict = await self._finalize(cmd, await assessment)
+            assessed = await assessment
+            # A pixel click focused a text field (the client's AX focus
+            # result). The planned focus could not know that at stream time;
+            # typing ordinary text after it is the normal way to fill a field
+            # and needs no confirmation for its spaces.
+            if (
+                assessed.action == "confirm"
+                and assessed.reason == "the focused element is unknown"
+                and cmd.verb in ("type", "el_type")
+                and isinstance(self._focus, dict)
+                and self._focus.get("role") in TEXT_ROLES
+            ):
+                assessed = Verdict("allow", "", assessed.risk, assessed.decision_ms, assessed.backend)
+            verdict = await self._finalize(cmd, assessed)
         timing.extra["verdict"] = verdict.action
         if verdict.fast:
             timing.extra["risk_backend"] = verdict.backend
@@ -1396,6 +1410,8 @@ class Brain:
         if res.error == STOPPED_BEFORE_SEND:
             self._skip_stopped(cmd, timing, held)  # the sink saw the stop before it posted
             return
+        if res.error == "stale_target" and not self.cfg.dry_run and not self.cfg.guide:
+            res = await self._retry_stale(cmd, frame, res)
         if verdict.fast and res.error and res.error.startswith(AX_FOCUS_FAILED):
             # The fast path assumed AX focus. The field refused it, and the
             # client did not fall back to a click or keys at the element's
@@ -1432,6 +1448,10 @@ class Brain:
             self._note_focus_moved()
         if res.error is None:
             await self._retarget(cmd)
+            if cmd.verb in ("click", "double", "el_focus") and res.observed:
+                role = res.observed.get("role")
+                if isinstance(role, str) and role in TEXT_ROLES:
+                    self._focus = {"role": role, **({"title": res.observed["title"]} if res.observed.get("title") else {})}
         if mouse and res.error is None:
             self._held_at = hold_at if cmd.verb == "hold" else None
         elif cmd.verb == "release" and cmd.args.get("key") == "all" and res.error is None:
@@ -1459,8 +1479,10 @@ class Brain:
             # A URL names a resource, not the browser or mail app that handles it.
             if SCHEME.match(cmd.args["text"].strip()):
                 self._opened = None
+                self._opened_kind = None
             else:
                 self._opened = res.opened_app or cmd.args["text"]
+                self._opened_kind = (res.observed or {}).get("open")
         if res.error:
             timing.extra["error"] = res.error
             self._not_run(cmd)
@@ -1469,6 +1491,71 @@ class Brain:
             self.feedback.append(f"{cmd.as_written} failed: {res.error}")
             self._stop_on_refused(cmd, f"{cmd.verb} failed: {res.error}")
         self._finish_timing(timing)
+
+    async def _retry_stale(self, cmd: Command, frame: Frame, res: ExecResult) -> ExecResult:
+        """A coordinate line rejected as stale_target because the screen changed
+        while the planner was thinking costs a whole new planner turn (seconds).
+        Run it once on the newest frame when the small patch around its target
+        still looks the same: the target is there, only a caret/hover or
+        something elsewhere moved."""
+        a = cmd.args
+        x, y = a.get("x", a.get("x1")), a.get("y", a.get("y1"))
+        if not isinstance(x, (int, float)) or not isinstance(y, (int, float)):
+            return res
+        latest = self.ring.newest()
+        if (
+            latest is None
+            or latest.seq <= frame.seq
+            or (latest.width, latest.height) != (frame.width, frame.height)
+            or latest.meta.get("display") != frame.meta.get("display")
+        ):
+            return res
+        if not self._patches_look_same(frame, latest, int(x), int(y), radius=64):
+            return res
+        try:
+            # A retry is a new command to the app: the client drops a
+            # repeated cmd_id ("delivered again, not run") and the brain would
+            # wait 30 s for an acknowledgement that never comes.
+            remote = getattr(self.executor, "s", None)
+            if remote is not None:
+                remote.serial += 1
+                remote.cmd_id = f"c_{remote.serial:012d}"
+            retry = await self.executor.execute(cmd, latest)
+        except Exception:
+            return res
+        if retry.error is not None:
+            return res
+        self._log("stale_retry", line=cmd.raw, old_seq=frame.seq, new_seq=latest.seq)
+        self.feedback.append(
+            f"{cmd.as_written} ran on a newer frame: the screen changed nearby but the target stayed the same."
+        )
+        return retry
+
+    @staticmethod
+    def _patches_look_same(a: Frame, b: Frame, x: int, y: int, radius: int = 64) -> bool:
+        from io import BytesIO
+
+        from PIL import Image, ImageChops
+
+        l, t = max(0, x - radius), max(0, y - radius)
+        r, d = min(a.width, x + radius), min(a.height, y + radius)
+        if r <= l or d <= t:
+            return False
+        try:
+            with Image.open(BytesIO(a.jpeg)) as ia, Image.open(BytesIO(b.jpeg)) as ib:
+                pa = ia.crop((l, t, r, d)).convert("L")
+                pb = ib.crop((l, t, r, d)).convert("L")
+                if pa.size != pb.size:
+                    return False
+                hist = ImageChops.difference(pa, pb).histogram()
+        except Exception:
+            return False
+        n = (r - l) * (d - t)
+        if n <= 0:
+            return False
+        diff = sum(i * c for i, c in enumerate(hist)) / n
+        moved = sum(hist[25:]) / n
+        return diff <= 10.0 and moved <= 0.08
 
     def _stop_on_refused(self, cmd: Command, why: str) -> None:
         # A release counts too: a declined `release mouse` lets go where the
@@ -1815,12 +1902,37 @@ class Brain:
                     done_queued = True
 
         guard = StreamGuard()
+
+        async def stop_watch() -> bool:
+            # An interrupt (user takeover, needs_replan) or a stop must end
+            # this turn at once, not after the next SSE chunk: while the
+            # model is thinking (seconds), no chunk arrives for a long time.
+            while not (self.killswitch.stopped or self.interrupted.is_set()):
+                await asyncio.sleep(0.05)
+            return True
+
+        watch = asyncio.create_task(stop_watch())
+        iterator = stream.__aiter__()
+        exhausted = False
         try:
-            async for raw_chunk in stream:
-                now = self.clock.now()
-                if self.killswitch.stopped or self.interrupted.is_set():
+            while True:
+                if watch.done():
                     stopped = True
                     break
+                nxt = asyncio.create_task(iterator.__anext__())
+                await asyncio.wait({nxt, watch}, return_when=asyncio.FIRST_COMPLETED)
+                if watch.done():
+                    nxt.cancel()
+                    with suppress(BaseException):
+                        await nxt
+                    stopped = True
+                    break
+                try:
+                    raw_chunk = nxt.result()
+                except StopAsyncIteration:
+                    exhausted = True
+                    break
+                now = self.clock.now()
                 # Each part of the reply once, in order: a repeated or
                 # reordered chunk, or a retried reply, never runs a line twice.
                 chunk = guard.feed(raw_chunk)
@@ -1844,7 +1956,7 @@ class Brain:
                     line_start = now if parser.buffer.strip() else None
                 else:
                     parser.feed(chunk)
-            else:
+            if exhausted:
                 if guard.missing:
                     # A gap that was never filled: the lines after it never run.
                     self.print(f"reply incomplete: {guard.missing} chunk(s) arrived after a gap that never filled")
@@ -1870,6 +1982,9 @@ class Brain:
             stopped = True  # close the model stream below
             raise
         finally:
+            watch.cancel()
+            with suppress(BaseException):
+                await watch
             if replan_task:
                 replan_task.cancel()
             aclose = getattr(stream, "aclose", None)
@@ -1949,6 +2064,8 @@ class Brain:
     async def _replan_watch(self, request_t: float) -> None:
         """Mid-stream stale-plan detection: an unexpected screen change (not
         right after our own action) triggers a `needs_replan` question."""
+        if self.decider is not None and getattr(self.decider, "text_only", False):
+            return  # cannot see the frame it would judge; no blind interrupts
         checked_seq = 0
         base = self.ring.newest()  # what the planner was shown
         while True:
@@ -2138,17 +2255,32 @@ class Brain:
     def _app_check(self) -> str | None:
         """After `open "X"`: why the screen does not show X in front, or None.
         Unknown (no report, dry run) is None: step_done still judges the frame.
-        Only where `open` activates the app (Drive). Background opens it
-        without bringing it forward, so another app in front is normal there."""
-        if self._opened is None or self.cfg.dry_run or self.cfg.background:
+        Apps are brought forward in Background too in this build (links and
+        folders are not), so only those can be checked there."""
+        if self._opened is None or self._opened_kind != "app" or self.cfg.dry_run:
             return None
         front = self.frontmost_app()
         if not front or same_app(self._opened, front):
             return None
         return f'"{self._opened}" is not in front (the frontmost app is "{front}")'
 
+    async def _opened_verified(self) -> bool:
+        """True when the last `open "App"` is now the app the client reports
+        in front. Polls briefly because the client reports state on a timer;
+        the app has already finished opening when this runs."""
+        if self._opened is None or self._opened_kind != "app" or self.cfg.dry_run:
+            return False
+        for _ in range(16):
+            front = self.frontmost_app()
+            if front and same_app(self._opened, front):
+                return True
+            await asyncio.sleep(0.05)
+        return False
+
     async def _early_done(self) -> float | None:
         """step_done about the whole task on the settled frame."""
+        if self.decider is not None and getattr(self.decider, "text_only", False):
+            return None  # cannot see the frame
         if self._frames_held_now():
             return None  # the newest frame may be stale; the turn waits for a fresh one
         frame = self.ring.newest()
@@ -2350,6 +2482,18 @@ class Brain:
             if self._done_summary is not None:
                 summary = self._done_summary
                 acted = self._last_mutating_cmd is not None
+                if not acted and (self._turn_verbs & {"answer", "say"}):
+                    # A spoken/written answer is the whole result, and the
+                    # overlay it appears on is never in the captured screen:
+                    # waiting for a visual change or asking a screen verifier
+                    # about it can only fail and burn turns. Done at once.
+                    result.status, result.summary = "done", summary
+                    break
+                if await self._opened_verified():
+                    self._log("done_check", ok=True, reason="opened app is in front")
+                    result.status, result.summary = "done", summary
+                    break
+                blind = bool(getattr(self.decider, "text_only", False))
                 if (self.cfg.verify_done or acted) and await self._settle():
                     # The done turn's own action changed nothing on screen
                     # (public #624): that is not done, whatever the summary says.
@@ -2367,6 +2511,13 @@ class Brain:
                         continue
                     result.status, result.summary = "unverified", summary
                     result.error = "model said done but its last action changed nothing on screen (no turns left)"
+                    break
+                if blind:
+                    # A text-only decider cannot see the screen. Asking it
+                    # about a screenshot only produces a low score and burns
+                    # turns; the action's own acknowledgement and settle check
+                    # already passed, so end here.
+                    result.status, result.summary = "done", summary
                     break
                 p = await self._verify_done(summary) if self.cfg.verify_done else None
                 result.verified_p = p

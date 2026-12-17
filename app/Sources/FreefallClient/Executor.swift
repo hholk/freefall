@@ -432,7 +432,7 @@ public final class Executor {
         // AX first.
         switch preferAX ? cmd : .wait(ms: 0) {
         case .click(_, _, let button, let count) where button == .left && count == 1:
-            if let p = cursor, let hit = app.elementOrDeepest(at: p) {
+            if let p = cursor, let hit = app.elementOrDeepest(at: p, deadline: Date().addingTimeInterval(0.35)) {
                 if let out = axClick(hit, planned: planned, cursor: p) { return out }
             }
         case .type(let text):
@@ -749,9 +749,10 @@ public final class Executor {
     }
 
     /// `open "name"`: no input events. Dry-run resolves and reports only.
-    /// Background opens without bringing anything forward; drive brings it
-    /// forward. A session with a target app opens only that app. Drive
-    /// reports only the opened app's display name for verification.
+    /// Background opens apps and brings them forward (a spoken "open App"
+    /// must be visible), while links and folders open without taking focus.
+    /// Drive brings everything forward. A session with a target app opens only
+    /// that app. Drive reports only the opened app's display name for verification.
     func open(_ name: String) -> ExecOutcome {
         func fail(_ why: String) -> ExecOutcome { ExecOutcome(ok: false, error: why, via: "none") }
         // execute() refuses this first in Guide; kept here too so no path opens an app.
@@ -791,12 +792,14 @@ public final class Executor {
             return ExecOutcome(ok: true, via: "dry-run", postedAt: clock.now(), observed: ["open": kind])
         }
         let t = clock.now()
-        if let err = performOpen(target, mode == .drive) { return fail(err) }
-        // Background opens without bringing the app forward, so nothing says
+        var isApp = false
+        if case .app = target { isApp = true }
+        if let err = performOpen(target, mode == .drive || (mode == .background && isApp)) { return fail(err) }
+        // Background links and folders stay in the background, so nothing says
         // where the next keys go: a `press cmd+l` straight after `open
-        // "Safari"` came back as no_target_app, or went to the app used before.
-        // The app just opened is now the one that receives pointless commands
-        // (keys, typing) until a click names another.
+        // "https://..."` came back as no_target_app, or went to the app used
+        // before. The app just opened is now the one that receives pointless
+        // commands (keys, typing) until a click names another.
         if mode == .background, held.isEmpty {
             switch target {
             case .app(let path):

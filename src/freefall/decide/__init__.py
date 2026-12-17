@@ -8,6 +8,7 @@ Specs:
   jev[:<model>]                  TypeSafe Jev (optional)
   jev:openrouter:<model>         Jev through OpenRouter's Decisions API,
                                  e.g. jev:openrouter:typesafe/jev-1.14
+  venice-jev[:<model>]           Jev on Venice's Decisions API (jev-latest)
   nemotron[:<model>]             NVIDIA Nemotron 3.5 Decision on your own
                                  vLLM or SGLang server (text only, no key)
 """
@@ -32,6 +33,7 @@ DECIDERS: dict[str, str] = {
     "decisions": "openai_decisions",
     "structured": "structured",
     "jev": "jev",
+    "venice-jev": "venice_jev",
     "typesafe": "jev",
     "nemotron": "nemotron",
 }

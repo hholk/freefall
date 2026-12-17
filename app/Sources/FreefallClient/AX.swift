@@ -118,8 +118,11 @@ public struct AXNode: CustomStringConvertible {
 
     /// Hit test with a fallback: when the app does not answer the hit test
     /// (seen right after launch), walk its windows for the smallest element
-    /// whose frame holds the point.
-    public func elementOrDeepest(at p: CGPoint) -> AXNode? {
+    /// whose frame holds the point. `deadline` bounds the walk: a huge tree
+    /// (WhatsApp/Electron) otherwise stalls the executor for tens of seconds
+    /// on AX IPC long before the node cap bites; on expiry the best element
+    /// found so far (or nil) is returned and the caller falls back to events.
+    public func elementOrDeepest(at p: CGPoint, deadline: Date? = nil) -> AXNode? {
         // Inactive apps can answer with an element that does not hold the point
         // (often their menu bar); ignore such hits.
         let hit = element(at: p).flatMap { h -> AXNode? in
@@ -137,6 +140,7 @@ public struct AXNode: CustomStringConvertible {
         var seen = 0
         while let n = stack.popLast(), seen < 3000 {
             seen += 1
+            if let deadline, seen & 63 == 0, Date() > deadline { break }
             guard let f = n.frame, f.contains(p) else { continue }
             let area = f.width * f.height
             if best == nil || area <= best!.1 { best = (n, area) }
