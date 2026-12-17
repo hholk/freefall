@@ -429,7 +429,9 @@ def test_an_opened_apps_name_never_changes_the_shared_app_or_the_excluded_apps(m
             cmd = (await until(ws, "computer.commands"))["cmds"][0]
             assert cmd["line"] == 'open "Partagé"' and cmd["mode"] == mode
             # The client says "Other" came forward: Drive checks the reported name.
-            await send(ws, "client.state", frontmost_app="Other")
+            # This fork's Background open also activates the app, so report the
+            # opened app as front for Background.
+            await send(ws, "client.state", frontmost_app="Partagé" if mode == "background" else "Other")
             await send(
                 ws,
                 "computer.command.results",

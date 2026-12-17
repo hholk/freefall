@@ -171,10 +171,12 @@ def test_a_busy_screen_counts_frames_and_skips_uploads_the_table_answers(bench, 
     Frames to the model are counted, the element table answers the stale-plan
     check, and the counting is undone afterwards."""
     monkeypatch.setattr(os, "environ", os.environ.copy())
+    from freefall import config as config_mod
     from freefall.decide.fake import FakeDecider
     from freefall.providers.fake import FakeProvider
     from freefall.server import dispatch, session
 
+    monkeypatch.setattr(config_mod, "CONFIG_PATHS", [])  # the user's config must not turn replan checks off
     monkeypatch.setattr(dispatch, "SCRIPTED_VENDORS", set(dispatch.SCRIPTED_VENDORS))
     monkeypatch.setattr(session, "make_stt", session.make_stt)
     stream, decide = FakeProvider.stream, FakeDecider.decide

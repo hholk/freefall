@@ -243,6 +243,7 @@ def test_openai_crops_keep_a_full_screen_in_context(limit, expected):
         session = Mock()
         session.ring.wait_for = AsyncMock(side_effect=frames)
         session.ring.newest.side_effect = frames
+        session.frame_hold.return_value = None  # no frame is held
         backend = OpenAIRealtimeBackend(api_key="k")
         backend.keep_images = limit
         backend._ws = AsyncMock()
@@ -1334,6 +1335,7 @@ def test_live_missing_key_keeps_session_available_for_retry(monkeypatch, capsys)
 
     async def run():
         s, _ = local_session()
+        s.cfg.stt = "openai:gpt-4o-mini-transcribe"  # hosted speech, so Live is allowed
         s.owner = True  # the app that started the brain names the user's Live choice
         s.emit = AsyncMock()
         try:
